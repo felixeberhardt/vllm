@@ -644,6 +644,78 @@ struct INT8Vec16 : public Vec<INT8Vec16> {
   }
 };
 
+struct INT8Vec64 : public Vec<INT8Vec64> {
+  constexpr static int VEC_ELEM_NUM = 64;
+  union AliasReg {
+    __vector signed char reg[4];
+    int8_t values[VEC_ELEM_NUM];
+  };
+
+  __vector signed char reg[4];
+
+  // Normal load
+  explicit INT8Vec64(const int8_t* ptr) {
+    reg[0] = vec_xl(0, ptr);
+    reg[1] = vec_xl(16, ptr);
+    reg[2] = vec_xl(32, ptr);
+    reg[3] = vec_xl(48, ptr);
+  }
+
+  // Stream load (non-temporal) - PowerPC doesn't have direct non-temporal loads
+  // Use regular loads with data cache block touch for transient hint
+  explicit INT8Vec64(bool, const int8_t* ptr) {
+    // Hint that data is transient (won't be reused soon)
+    __asm__ __volatile__("dcbtt 0, %0" : : "r"(ptr) : "memory");
+    reg[0] = vec_xl(0, ptr);
+    reg[1] = vec_xl(16, ptr);
+    reg[2] = vec_xl(32, ptr);
+    reg[3] = vec_xl(48, ptr);
+  }
+
+  void save(int8_t* ptr) const {
+    vec_xst(reg[0], 0, ptr);
+    vec_xst(reg[1], 16, ptr);
+    vec_xst(reg[2], 32, ptr);
+    vec_xst(reg[3], 48, ptr);
+  }
+
+  // Masked save for partial stores
+  void save(int8_t* ptr, int elem_num) const {
+    TORCH_CHECK(elem_num <= VEC_ELEM_NUM && elem_num > 0);
+
+    if (elem_num == VEC_ELEM_NUM) {
+      save(ptr);
+      return;
+    }
+
+    // Calculate how many full 16-byte chunks and remaining bytes
+    const int full_chunks = elem_num / 16;
+    const int remaining_bytes = elem_num % 16;
+
+    // Store full chunks
+    for (int i = 0; i < full_chunks; ++i) {
+      vec_xst(reg[i], i * 16, ptr);
+    }
+
+    // Store remaining bytes if any
+    if (remaining_bytes > 0) {
+      vec_xst_len(reg[full_chunks], ptr + full_chunks * 16,
+                  static_cast<size_t>(remaining_bytes));
+    }
+  }
+
+  // Non-temporal store - use data cache block flush after store
+  void nt_save(int8_t* ptr) const {
+    vec_xst(reg[0], 0, ptr);
+    vec_xst(reg[1], 16, ptr);
+    vec_xst(reg[2], 32, ptr);
+    vec_xst(reg[3], 48, ptr);
+    // Flush cache lines to avoid pollution
+    __asm__ __volatile__("dcbf 0, %0" : : "r"(ptr) : "memory");
+    __asm__ __volatile__("dcbf 0, %0" : : "r"(ptr + 32) : "memory");
+  }
+};
+
 template <typename T>
 struct VecType {
   using vec_type = void;
